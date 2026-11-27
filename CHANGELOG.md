@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.0
+
+- Choose which temperature the card shows, for an area and for a floor: the mean of all sensors (as before), or only the sensors you tick in the editor. You can also add a sensor from another area. With more than one, the card shows their mean.
+- The older nordic-room-card's `temperature_entity` is read as the chosen sensor.
+
 ## 1.1.0
 
 - Choose a floor instead of an area: the card then covers every area on that floor. The older nordic-room-card's `scope: floor` is read too.

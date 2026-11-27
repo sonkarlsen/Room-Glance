@@ -3,7 +3,7 @@
  * Shows the mean temperature, how many lights are on and a soft glow when someone is there.
  * MIT licence.
  */
-const VERSION = "1.1.0";
+const VERSION = "1.2.0";
 
 const TEXT = {
   en: {
@@ -18,6 +18,11 @@ const TEXT = {
     ownIcon: "Own icon", ownIconSub: "Turn off Override to use the area's icon", override: "Override",
     fetched: "From the area", temperature: "Temperature", lights: "Lights", presence: "Presence",
     tempMean: (n, list) => `Mean of ${n} sensors: ${list}`, tempOne: (list) => `One sensor: ${list}`, tempNone: "No temperature sensors in this area.",
+    tempSource: "Temperature to show", tempAll: "Mean of all", tempPick: "Choose sensors",
+    tempPickHelp: "Tick the sensors to show. With more than one, the card shows their mean.",
+    tempPickNone: "No sensor ticked: the card shows the mean of all until you tick one.",
+    tempOther: "Add a sensor from another area", tempOtherPh: "Choose a temperature sensor",
+    tempChosen: (n, list) => (n > 1 ? `Mean of ${n} chosen sensors: ${list}` : `Chosen sensor: ${list}`), tempNoValue: "no value",
     lightsInfo: (on, total, hidden) => `${on} of ${total} on${hidden ? ` · ${hidden} hidden not counted` : " · hidden lights are not counted"}`,
     lightsNone: "No lights in this area.",
     presenceInfo: (list) => `Glows in the theme's primary colour when one of these reports someone: ${list}`,
@@ -40,6 +45,11 @@ const TEXT = {
     ownIcon: "Eget ikon", ownIconSub: "Slå av «Overstyr» for å bruke områdets ikon", override: "Overstyr",
     fetched: "Hentet fra området", temperature: "Temperatur", lights: "Lys", presence: "Tilstedeværelse",
     tempMean: (n, list) => `Snitt av ${n} sensorer: ${list}`, tempOne: (list) => `Én sensor: ${list}`, tempNone: "Ingen temperatursensorer i området.",
+    tempSource: "Temperatur som vises", tempAll: "Snitt av alle", tempPick: "Velg sensorer",
+    tempPickHelp: "Huk av sensorene som skal vises. Velger du flere, viser kortet snittet av dem.",
+    tempPickNone: "Ingen sensor er valgt: kortet viser snittet av alle til du huker av en.",
+    tempOther: "Legg til en sensor fra et annet område", tempOtherPh: "Velg en temperatursensor",
+    tempChosen: (n, list) => (n > 1 ? `Snitt av ${n} valgte sensorer: ${list}` : `Valgt sensor: ${list}`), tempNoValue: "ingen verdi",
     lightsInfo: (on, total, hidden) => `${on} av ${total} på${hidden ? ` · ${hidden} skjult${hidden > 1 ? "e" : ""} lys telles ikke` : " · skjulte lys telles ikke"}`,
     lightsNone: "Ingen lys i området.",
     presenceInfo: (list) => `Gløder i temaets hovedfarge når en av disse melder at noen er der: ${list}`,
@@ -87,6 +97,11 @@ function normalize(raw) {
     delete out.floor;
     if (typeof raw.area !== "string" || !raw.area.trim()) delete out.area; else out.area = raw.area.trim();
   }
+  /* temperature: the sensors to show (their mean). Left out: every temperature
+     sensor in the area or on the floor. The older card used temperature_entity. */
+  const temps = [].concat(raw.temperature ?? raw.temperature_entity ?? [])
+    .filter((v) => typeof v === "string" && v.trim()).map((v) => v.trim());
+  if (temps.length) out.temperature = [...new Set(temps)]; else delete out.temperature;
   if (!raw.name) delete out.name;
   if (!raw.icon) delete out.icon;
   if (!raw.tap_action && typeof raw.navigation_path === "string" && raw.navigation_path.trim()) {
@@ -141,20 +156,28 @@ function resolveTarget(hass, cfg) {
   return null;
 }
 
-function roomState(hass, areaIds) {
+const isTempSensor = (s) => s?.attributes?.device_class === "temperature";
+const hasNumber = (s) => !!s && s.state !== "" && s.state != null && Number.isFinite(Number(s.state));
+
+/* chosen: sensors picked in the editor. Without them, every temperature sensor in the areas. */
+function roomState(hass, areaIds, chosen) {
   const ids = { temps: [], lights: [], hiddenLights: [], presence: [] };
   for (const areaId of [].concat(areaIds || [])) {
     const one = areaEntities(hass, areaId);
     for (const k of Object.keys(ids)) ids[k].push(...one[k]);
   }
   const st = hass.states;
-  const temps = ids.temps.map((id) => st[id]).filter((s) => s?.attributes?.device_class === "temperature" && s.state !== "" && Number.isFinite(Number(s.state)));
+  const areaTemps = ids.temps.map((id) => st[id]).filter(isTempSensor);
+  const picked = [].concat(chosen || []).filter(Boolean);
+  const temps = picked.length
+    ? picked.map((id) => st[id]).filter(hasNumber)
+    : areaTemps.filter(hasNumber);
   /* Light groups would count their members twice. */
   const lights = ids.lights.map((id) => st[id]).filter((s) => s && !Array.isArray(s.attributes?.entity_id));
   const presence = ids.presence.map((id) => st[id]).filter((s) => s && PRESENCE_CLASSES.includes(s.attributes?.device_class));
   const values = temps.map((s) => Number(s.state));
   return {
-    temps, lights, presence, hiddenLights: ids.hiddenLights.length,
+    temps, areaTemps, picked: picked.length > 0, lights, presence, hiddenLights: ids.hiddenLights.length,
     temp: values.length ? values.reduce((a, b) => a + b, 0) / values.length : null,
     lightsOn: lights.filter((s) => s.state === "on"),
     someone: presence.some((s) => s.state === "on"),
@@ -277,7 +300,7 @@ class RoomGlanceCard extends HTMLElement {
       sig = canonical(["msg", msg, c.layout]);
       html = `<ha-card class="${c.layout}"><div class="msg">${esc(msg)}</div></ha-card>`;
     } else {
-      const r = roomState(this._hass, target.areaIds);
+      const r = roomState(this._hass, target.areaIds, c.temperature);
       const name = c.name || target.name;
       const icon = c.icon || target.icon;
       const temp = fmtTemp(this._hass, r.temp);
@@ -420,6 +443,15 @@ summary::before{content:"▸ ";display:inline-block;transition:transform .15s ea
 details[open] summary::before{transform:rotate(90deg)}
 .muted{font-size:13px;color:var(--secondary-text-color);margin:0}
 ha-icon-picker,ha-form{display:block;margin-top:12px}
+.temppick{margin-top:4px}
+.temppick .help{margin-top:10px}
+.checks{margin-top:10px}
+.check{display:flex;align-items:center;gap:12px;min-height:52px;padding:8px 14px;cursor:pointer}
+.check + .check{border-top:1px solid var(--divider-color)}
+.check input{width:18px;height:18px;margin:0;flex-shrink:0;accent-color:var(--primary-color);cursor:pointer}
+.check .grow b{font-weight:400;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.check .grow small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.check .val{font-size:14px;font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--secondary-text-color)}
 `;
 
 function el(tag, opts = {}, kids = []) {
@@ -587,18 +619,19 @@ class RoomGlanceCardEditor extends HTMLElement {
     const c = this._config;
     const target = resolveTarget(this._hass, c);
     if (!target || target.missing) return el("section", { cls: "sec" }, [el("h3", { text: t.fetched }), el("p", { cls: "muted", text: (target?.kind || this._kind) === "floor" ? t.noFloor : t.noArea })]);
-    const r = roomState(this._hass, target.areaIds);
+    const r = roomState(this._hass, target.areaIds, c.temperature);
     const nm = (s) => s.attributes?.friendly_name || s.entity_id;
     const list = r.temps.map((s) => `${nm(s)} ${fmtTemp(this._hass, Number(s.state))}`).join(" · ");
     const fact = (ic, title, text, val) => el("div", { cls: "fact" }, [
       icon(ic), el("span", { cls: "grow" }, [el("b", { text: title }), el("small", { text })]), el("span", { cls: "val", text: val }),
     ]);
+    const tempText = r.picked
+      ? (r.temps.length ? t.tempChosen(r.temps.length, list) : t.tempNone)
+      : !r.temps.length ? t.tempNone : r.temps.length > 1 ? t.tempMean(r.temps.length, list) : t.tempOne(list);
     return el("section", { cls: "sec" }, [
       el("h3", { text: t.fetched }),
       el("div", { cls: "facts" }, [
-        fact("mdi:thermometer", t.temperature,
-          !r.temps.length ? t.tempNone : r.temps.length > 1 ? t.tempMean(r.temps.length, list) : t.tempOne(list),
-          fmtTemp(this._hass, r.temp)),
+        fact("mdi:thermometer", t.temperature, tempText, fmtTemp(this._hass, r.temp)),
         fact("mdi:lightbulb-outline", t.lights,
           r.lights.length ? t.lightsInfo(r.lightsOn.length, r.lights.length, r.hiddenLights) : t.lightsNone,
           r.lights.length ? `${r.lightsOn.length}/${r.lights.length}` : ""),
@@ -606,7 +639,56 @@ class RoomGlanceCardEditor extends HTMLElement {
           r.presence.length ? t.presenceInfo(r.presence.map(nm).join(", ")) : t.presenceNone,
           r.presence.length ? (r.someone ? t.someone : t.empty) : ""),
       ]),
+      this._tempPicker(t, r),
     ]);
+  }
+
+  /* Which temperature the card shows: the mean of every sensor in the area or
+     floor, or only the sensors ticked here (also from other areas). */
+  _tempPicker(t, r) {
+    const c = this._config;
+    const chosen = c.temperature || [];
+    const pick = chosen.length > 0 || this._tempPickOpen;
+    const st = this._hass.states || {};
+    const nm = (id) => st[id]?.attributes?.friendly_name || id;
+    const value = (id) => (hasNumber(st[id]) ? fmtTemp(this._hass, Number(st[id].state)) : t.tempNoValue);
+    const setChosen = (ids) => { this._tempPickOpen = true; this._update((x) => { x.temperature = ids; }); };
+    const seg = el("div", { cls: "seg", attrs: { role: "radiogroup", "aria-label": t.tempSource } }, [["all", t.tempAll], ["pick", t.tempPick]].map(([k, label]) => el("button", {
+      text: label, attrs: { type: "button", role: "radio", "aria-checked": String((k === "pick") === pick), "data-focus": `temp-${k}` },
+      on: { click: () => {
+        if ((k === "pick") === pick) return;
+        this._tempPickOpen = k === "pick";
+        if (k === "all") this._update((x) => { delete x.temperature; });
+        else this._render();
+      } },
+    })));
+    const kids = [el("div", { cls: "field" }, [el("span", { text: t.tempSource }), seg])];
+    if (pick) {
+      /* The area's own sensors first, then any chosen from elsewhere. */
+      const ids = [...new Set([...r.areaTemps.map((s) => s.entity_id), ...chosen])];
+      const rows = ids.map((id) => el("label", { cls: "check" }, [
+        el("input", {
+          attrs: { type: "checkbox", "data-focus": `temp-${id}` }, props: { checked: chosen.includes(id) },
+          on: { change: (e) => setChosen(e.target.checked ? [...chosen, id] : chosen.filter((x) => x !== id)) },
+        }),
+        el("span", { cls: "grow" }, [el("b", { text: nm(id) }), el("small", { text: id })]),
+        el("span", { cls: "val", text: value(id) }),
+      ]));
+      const others = Object.values(st)
+        .filter((s) => s.entity_id.startsWith("sensor.") && isTempSensor(s) && !ids.includes(s.entity_id))
+        .sort((a, b) => nm(a.entity_id).localeCompare(nm(b.entity_id)));
+      const add = el("select", {
+        attrs: { "data-focus": "temp-add", "aria-label": t.tempOther },
+        on: { change: (e) => { if (e.target.value) setChosen([...chosen, e.target.value]); } },
+      }, [el("option", { text: t.tempOtherPh, props: { value: "" } }),
+        ...others.map((s) => el("option", { text: `${nm(s.entity_id)} · ${value(s.entity_id)}`, props: { value: s.entity_id } }))]);
+      kids.push(
+        el("p", { cls: "muted help", text: chosen.length ? t.tempPickHelp : t.tempPickNone }),
+        rows.length ? el("div", { cls: "facts checks" }, rows) : null,
+        others.length ? el("label", { cls: "field" }, [el("span", { text: t.tempOther }), add]) : null,
+      );
+    }
+    return el("div", { cls: "temppick" }, kids);
   }
 
   _actionSection(t) {
