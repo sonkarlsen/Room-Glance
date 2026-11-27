@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.1
+
+- One size for all layouts: the name is 15 px, the temperature 14 px and the icon 32 px in large, compact and button.
+- In the large layout the text now starts at the top left; the icon stays centred on the right.
+- In the button layout the icon is centred above the text, with a little more space between temperature and lights.
+
 ## 1.2.0
 
 - Choose which temperature the card shows, for an area and for a floor: the mean of all sensors (as before), or only the sensors you tick in the editor. You can also add a sensor from another area. With more than one, the card shows their mean.

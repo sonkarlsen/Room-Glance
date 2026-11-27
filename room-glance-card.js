@@ -3,7 +3,7 @@
  * Shows the mean temperature, how many lights are on and a soft glow when someone is there.
  * MIT licence.
  */
-const VERSION = "1.2.0";
+const VERSION = "1.2.1";
 
 const TEXT = {
   en: {
@@ -216,24 +216,21 @@ ha-card:focus-visible{outline:2px solid var(--primary-color);outline-offset:2px}
 .here .glow{opacity:1}
 .text{position:relative;flex:1;min-width:0;display:flex;flex-direction:column;justify-content:center;gap:3px}
 .top{display:flex;align-items:baseline;gap:8px;min-width:0}
-.name{font-weight:500;color:var(--primary-text-color);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
-.large .name{font-size:17px;line-height:21px}
-.compact .name{font-size:16px;line-height:20px}
-.compact .text{gap:0}
-.button .text{flex:0 0 auto;width:100%;justify-content:flex-end;gap:1px}
-.button .name{font-size:15px;line-height:19px}
-.button .temp{font-size:14px;line-height:18px;color:var(--secondary-text-color)}
-.button .lights{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
-.button ha-icon{order:-1;--mdc-icon-size:32px}
-.temp{font-variant-numeric:tabular-nums;flex-shrink:0}
-.large .temp{font-size:15px;line-height:21px;color:var(--secondary-text-color)}
-.compact .temp{position:relative;font-size:20px;color:var(--primary-text-color)}
+/* One type scale and one icon size for every layout. */
+.name{font-size:15px;line-height:20px;font-weight:500;color:var(--primary-text-color);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.temp{font-size:14px;line-height:20px;font-variant-numeric:tabular-nums;flex-shrink:0;color:var(--secondary-text-color)}
 .lights{font-size:12px;line-height:16px;color:var(--secondary-text-color)}
+/* large: text starts top left, the icon stays centred on the right */
+.large .text{align-self:stretch;justify-content:flex-start}
+.compact .text{gap:0}
+/* button: icon centred in the space above the text */
+.button .text{flex:0 0 auto;width:100%;justify-content:flex-end;gap:0}
+.button .temp{line-height:18px}
+.button .lights{margin-top:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.button ha-icon{order:-1;flex:1;align-self:stretch;display:flex;align-items:center;justify-content:center}
 .on .lights{color:var(--primary-text-color);font-weight:500}
-ha-icon{position:relative;flex-shrink:0;color:color-mix(in srgb,var(--primary-text-color) 22%,transparent);transition:color .35s ease}
+ha-icon{position:relative;flex-shrink:0;--mdc-icon-size:32px;color:color-mix(in srgb,var(--primary-text-color) 22%,transparent);transition:color .35s ease}
 .on ha-icon{color:var(--state-light-active-color,var(--amber-color,#ffc107))}
-.large ha-icon{--mdc-icon-size:44px}
-.compact ha-icon{--mdc-icon-size:36px}
 .msg{padding:0 16px;font-size:14px;color:var(--secondary-text-color)}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 `;
