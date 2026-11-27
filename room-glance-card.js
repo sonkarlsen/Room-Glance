@@ -3,14 +3,17 @@
  * Shows the mean temperature, how many lights are on and a soft glow when someone is there.
  * MIT licence.
  */
-const VERSION = "1.0.0";
+const VERSION = "1.1.0";
 
 const TEXT = {
   en: {
     lightsOff: "Lights off", lightOn: "1 light on", lightsOn: (n) => `${n} lights on`, present: "someone is here",
     noArea: "Choose an area in the card editor.", missingArea: "Area not found",
     room: "Room", area: "Area", chooseArea: "Choose an area", name: "Name (optional)",
+    floor: "Floor", chooseFloor: "Choose a floor", noFloor: "Choose a floor in the card editor.", missingFloor: "Floor not found", shows: "Shows",
     layout: "Layout", large: "Large", largeSub: "1.5 rows, icon on the right", compact: "Compact", compactSub: "One row",
+    button: "Button", buttonSub: "Narrow, 2 rows",
+    fromFloor: (a) => `From the floor ${a}`, fromFloorSub: "Change it in Home Assistant under Areas and floors", actFloor: "Show the floors", actFloorSub: "Opens areas and floors in Home Assistant",
     icon: "Icon", fromArea: (a) => `From the area ${a}`, fromAreaSub: "Change it in Home Assistant under Areas",
     ownIcon: "Own icon", ownIconSub: "Turn off Override to use the area's icon", override: "Override",
     fetched: "From the area", temperature: "Temperature", lights: "Lights", presence: "Presence",
@@ -29,7 +32,10 @@ const TEXT = {
     lightsOff: "Lys av", lightOn: "1 lys på", lightsOn: (n) => `${n} lys på`, present: "noen er her",
     noArea: "Velg et område i kortets editor.", missingArea: "Fant ikke området",
     room: "Rom", area: "Område", chooseArea: "Velg et område", name: "Navn (valgfritt)",
+    floor: "Etasje", chooseFloor: "Velg en etasje", noFloor: "Velg en etasje i kortets editor.", missingFloor: "Fant ikke etasjen", shows: "Viser",
     layout: "Visning", large: "Stor", largeSub: "1,5 rad, ikon til høyre", compact: "Kompakt", compactSub: "Én rad",
+    button: "Knapp", buttonSub: "Smal, 2 rader",
+    fromFloor: (a) => `Fra etasjen ${a}`, fromFloorSub: "Endres i Home Assistant under Områder og etasjer", actFloor: "Vis etasjene", actFloorSub: "Åpner områder og etasjer i Home Assistant",
     icon: "Ikon", fromArea: (a) => `Fra området ${a}`, fromAreaSub: "Endres i Home Assistant under Områder",
     ownIcon: "Eget ikon", ownIconSub: "Slå av «Overstyr» for å bruke områdets ikon", override: "Overstyr",
     fetched: "Hentet fra området", temperature: "Temperatur", lights: "Lys", presence: "Tilstedeværelse",
@@ -47,7 +53,8 @@ const TEXT = {
 };
 
 const PRESENCE_CLASSES = ["motion", "occupancy", "presence"];
-const LEGACY_KEYS = ["scope", "floor", "accent_color", "temperature_entity", "navigation_path"];
+const LEGACY_KEYS = ["scope", "accent_color", "temperature_entity", "navigation_path"];
+const LAYOUTS = ["large", "compact", "button"];
 
 function pickLang(hass) {
   const l = String(hass?.locale?.language || hass?.language || navigator.language || "en").toLowerCase();
@@ -69,8 +76,17 @@ function normalize(raw) {
   raw = raw && typeof raw === "object" ? raw : {};
   const out = {};
   for (const [k, v] of Object.entries(raw)) if (!LEGACY_KEYS.includes(k)) out[k] = v;
-  out.layout = raw.layout === "compact" ? "compact" : "large";
-  if (typeof raw.area !== "string" || !raw.area.trim()) delete out.area; else out.area = raw.area.trim();
+  out.layout = LAYOUTS.includes(raw.layout) ? raw.layout : "large";
+  /* A card shows either one area or one floor (all areas on it). The older
+     nordic-room-card picked a floor with scope: floor. */
+  const floor = typeof raw.floor === "string" && raw.floor.trim() ? raw.floor.trim() : null;
+  const hasArea = typeof raw.area === "string" && !!raw.area.trim();
+  const useFloor = !!floor && (raw.scope === "floor" || (raw.scope !== "area" && !hasArea));
+  if (useFloor) { out.floor = floor; delete out.area; }
+  else {
+    delete out.floor;
+    if (typeof raw.area !== "string" || !raw.area.trim()) delete out.area; else out.area = raw.area.trim();
+  }
   if (!raw.name) delete out.name;
   if (!raw.icon) delete out.icon;
   if (!raw.tap_action && typeof raw.navigation_path === "string" && raw.navigation_path.trim()) {
@@ -107,8 +123,30 @@ function areaEntities(hass, areaId) {
   return res;
 }
 
-function roomState(hass, areaId) {
-  const ids = areaEntities(hass, areaId);
+/* What the card shows: one area, or every area on one floor. */
+function resolveTarget(hass, cfg) {
+  if (cfg.floor) {
+    const floor = hass?.floors?.[cfg.floor];
+    if (!floor) return { kind: "floor", id: cfg.floor, missing: true };
+    const areaIds = Object.values(hass.areas || {}).filter((a) => a.floor_id === cfg.floor).map((a) => a.area_id);
+    const level = Number.isInteger(floor.level) && floor.level >= -1 && floor.level <= 3 ? floor.level : null;
+    const levelIcon = level == null ? null : level < 0 ? "mdi:home-floor-negative-1" : `mdi:home-floor-${level}`;
+    return { kind: "floor", id: cfg.floor, name: floor.name, icon: floor.icon || levelIcon || "mdi:home-outline", areaIds };
+  }
+  if (cfg.area) {
+    const area = hass?.areas?.[cfg.area];
+    if (!area) return { kind: "area", id: cfg.area, missing: true };
+    return { kind: "area", id: cfg.area, name: area.name, icon: area.icon || "mdi:home-outline", areaIds: [cfg.area] };
+  }
+  return null;
+}
+
+function roomState(hass, areaIds) {
+  const ids = { temps: [], lights: [], hiddenLights: [], presence: [] };
+  for (const areaId of [].concat(areaIds || [])) {
+    const one = areaEntities(hass, areaId);
+    for (const k of Object.keys(ids)) ids[k].push(...one[k]);
+  }
   const st = hass.states;
   const temps = ids.temps.map((id) => st[id]).filter((s) => s?.attributes?.device_class === "temperature" && s.state !== "" && Number.isFinite(Number(s.state)));
   /* Light groups would count their members twice. */
@@ -129,6 +167,12 @@ function fmtTemp(hass, v) {
   return `${new Intl.NumberFormat(lang, { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(v)}°`;
 }
 
+/* Home Assistant page for the card's area, or the areas and floors overview for a floor. */
+function targetPath(cfg) {
+  if (cfg.floor) return "/config/areas/dashboard";
+  return cfg.area ? `/config/areas/area/${cfg.area}` : "";
+}
+
 function lightText(t, n) {
   return n === 0 ? t.lightsOff : n === 1 ? t.lightOn : t.lightsOn(n);
 }
@@ -138,12 +182,14 @@ const CARD_CSS = `
 ha-card{position:relative;overflow:hidden;height:100%;box-sizing:border-box;display:flex;align-items:center;gap:12px;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none;transition:transform .12s ease}
 ha-card.large{min-height:88px;padding:11px 12px 11px 14px}
 ha-card.compact{min-height:56px;padding:0 12px 0 14px}
+ha-card.button{min-height:120px;padding:12px 12px 11px 13px;flex-direction:column;align-items:flex-start;justify-content:space-between;gap:6px}
 ha-card.click{cursor:pointer}
 ha-card.click:active{transform:scale(.98)}
 ha-card:focus-visible{outline:2px solid var(--primary-color);outline-offset:2px}
 .glow{position:absolute;inset:0;pointer-events:none;opacity:0;transition:opacity .7s ease}
 .large .glow{background:radial-gradient(130% 150% at 0% 0%,color-mix(in srgb,var(--primary-color) 22%,transparent) 0%,transparent 62%)}
 .compact .glow{background:radial-gradient(60% 220% at 0% 0%,color-mix(in srgb,var(--primary-color) 22%,transparent) 0%,transparent 65%)}
+.button .glow{background:radial-gradient(160% 110% at 0% 0%,color-mix(in srgb,var(--primary-color) 24%,transparent) 0%,transparent 62%)}
 .here .glow{opacity:1}
 .text{position:relative;flex:1;min-width:0;display:flex;flex-direction:column;justify-content:center;gap:3px}
 .top{display:flex;align-items:baseline;gap:8px;min-width:0}
@@ -151,6 +197,11 @@ ha-card:focus-visible{outline:2px solid var(--primary-color);outline-offset:2px}
 .large .name{font-size:17px;line-height:21px}
 .compact .name{font-size:16px;line-height:20px}
 .compact .text{gap:0}
+.button .text{flex:0 0 auto;width:100%;justify-content:flex-end;gap:1px}
+.button .name{font-size:15px;line-height:19px}
+.button .temp{font-size:14px;line-height:18px;color:var(--secondary-text-color)}
+.button .lights{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.button ha-icon{order:-1;--mdc-icon-size:32px}
 .temp{font-variant-numeric:tabular-nums;flex-shrink:0}
 .large .temp{font-size:15px;line-height:21px;color:var(--secondary-text-color)}
 .compact .temp{position:relative;font-size:20px;color:var(--primary-text-color)}
@@ -192,12 +243,13 @@ class RoomGlanceCard extends HTMLElement {
     this._render();
   }
 
-  getCardSize() { return this._config?.layout === "compact" ? 1 : 2; }
+  getCardSize() { return this._config?.layout === "compact" ? 1 : this._config?.layout === "button" ? 3 : 2; }
 
   getGridOptions() {
-    return this._config?.layout === "compact"
-      ? { columns: 6, rows: 1, min_columns: 3, min_rows: 1 }
-      : { columns: 6, rows: 1.5, min_columns: 3, min_rows: 1 };
+    const layout = this._config?.layout;
+    if (layout === "compact") return { columns: 6, rows: 1, min_columns: 3, min_rows: 1 };
+    if (layout === "button") return { columns: 3, rows: 2, min_columns: 2, min_rows: 2 };
+    return { columns: 6, rows: 1.5, min_columns: 3, min_rows: 1 };
   }
 
   get _t() { return TEXT[pickLang(this._hass)]; }
@@ -217,15 +269,17 @@ class RoomGlanceCard extends HTMLElement {
     if (!this._config || !this._hass) return;
     const t = this._t;
     const c = this._config;
-    const area = c.area ? this._hass.areas?.[c.area] : null;
+    const target = resolveTarget(this._hass, c);
     let sig, html;
-    if (!c.area || !area) {
-      sig = canonical(["msg", c.area, !!area, pickLang(this._hass)]);
-      html = `<ha-card class="${c.layout}"><div class="msg">${esc(c.area ? `${t.missingArea}: ${c.area}` : t.noArea)}</div></ha-card>`;
+    if (!target || target.missing) {
+      const msg = !target ? t.noArea
+        : target.kind === "floor" ? `${t.missingFloor}: ${target.id}` : `${t.missingArea}: ${target.id}`;
+      sig = canonical(["msg", msg, c.layout]);
+      html = `<ha-card class="${c.layout}"><div class="msg">${esc(msg)}</div></ha-card>`;
     } else {
-      const r = roomState(this._hass, c.area);
-      const name = c.name || area.name;
-      const icon = c.icon || area.icon || "mdi:home-outline";
+      const r = roomState(this._hass, target.areaIds);
+      const name = c.name || target.name;
+      const icon = c.icon || target.icon;
       const temp = fmtTemp(this._hass, r.temp);
       const nOn = r.lightsOn.length;
       const lights = r.lights.length ? lightText(t, nOn) : "";
@@ -233,7 +287,10 @@ class RoomGlanceCard extends HTMLElement {
       const cls = [c.layout, nOn ? "on" : "", r.someone ? "here" : "", click ? "click" : ""].filter(Boolean).join(" ");
       const label = [name, temp, lights, r.someone ? t.present : ""].filter(Boolean).join(", ");
       sig = canonical([cls, name, icon, temp, lights, label]);
-      const body = c.layout === "compact"
+      const body = c.layout === "button"
+        ? `<div class="text"><span class="name">${esc(name)}</span>${temp ? `<span class="temp">${esc(temp)}</span>` : ""}
+           ${lights ? `<span class="lights">${esc(lights)}</span>` : ""}</div>`
+        : c.layout === "compact"
         ? `<div class="text"><span class="name">${esc(name)}</span>${lights ? `<span class="lights">${esc(lights)}</span>` : ""}</div>
            ${temp ? `<span class="temp">${esc(temp)}</span>` : ""}`
         : `<div class="text"><span class="top"><span class="name">${esc(name)}</span>${temp ? `<span class="temp">${esc(temp)}</span>` : ""}</span>
@@ -294,7 +351,7 @@ class RoomGlanceCard extends HTMLElement {
     if (a.action === "none" || !this._hass) return;
     this.dispatchEvent(new CustomEvent("haptic", { detail: "light", bubbles: true, composed: true }));
     if (a.action === "toggle-lights") {
-      const r = roomState(this._hass, this._config.area);
+      const r = roomState(this._hass, resolveTarget(this._hass, this._config)?.areaIds || []);
       const on = r.lightsOn.map((s) => s.entity_id);
       const ids = on.length ? on : r.lights.map((s) => s.entity_id);
       if (!ids.length) return;
@@ -333,6 +390,11 @@ input[type=text]:focus,select:focus{outline:none;border-bottom:2px solid var(--p
 .opt[aria-checked="true"] ha-icon{color:var(--primary-color)}
 .opt b{display:block;font-size:14px;font-weight:500}
 .opt small{display:block;font-size:12px;color:var(--secondary-text-color)}
+.opts.three{grid-template-columns:repeat(3,minmax(0,1fr))}
+.opts.three .opt{flex-direction:column;align-items:flex-start;gap:6px}
+.seg{display:grid;grid-template-columns:1fr 1fr;gap:2px;padding:2px;border-radius:9px;background:color-mix(in srgb,var(--primary-text-color) 7%,transparent)}
+.seg button{min-height:36px;border:0;border-radius:7px;background:transparent;font-size:13px;cursor:pointer}
+.seg button[aria-checked="true"]{background:var(--card-background-color,#fff);box-shadow:0 1px 3px rgba(0,0,0,.18);font-weight:500}
 .iconrow{display:flex;align-items:center;gap:12px}
 .tile{width:40px;height:40px;border-radius:10px;display:grid;place-items:center;background:color-mix(in srgb,var(--primary-text-color) 7%,transparent);flex-shrink:0}
 .tile ha-icon{--mdc-icon-size:22px}
@@ -416,54 +478,85 @@ class RoomGlanceCardEditor extends HTMLElement {
 
   _roomSection(t) {
     const c = this._config;
-    const areas = Object.values(this._hass.areas || {}).sort((a, b) => a.name.localeCompare(b.name));
+    const kind = c.floor ? "floor" : c.area ? "area" : this._kind || "area";
     const floors = this._hass.floors || {};
-    const sel = el("select", {
-      attrs: { "data-focus": "area" },
-      on: { change: (e) => this._update((x) => {
-        const old = x.area ? `/config/areas/area/${x.area}` : null;
-        x.area = e.target.value;
-        if (old && x.tap_action?.action === "navigate" && x.tap_action.navigation_path === old) {
-          x.tap_action = { action: "navigate", navigation_path: `/config/areas/area/${x.area}` };
-        }
-      }) },
-    }, [
-      el("option", { text: t.chooseArea, props: { value: "" } }),
-      ...areas.map((a) => el("option", { text: a.floor_id && floors[a.floor_id] ? `${a.name} · ${floors[a.floor_id].name}` : a.name, props: { value: a.area_id } })),
-    ]);
-    if (c.area && !this._hass.areas?.[c.area]) sel.append(el("option", { text: c.area, props: { value: c.area } }));
-    sel.value = c.area || "";
-    const area = this._hass.areas?.[c.area];
+    /* "Show the area/floor" follows the card's target: when the area or floor
+       changes (or is cleared while switching between the two), the tap action
+       moves along instead of pointing at the old one. */
+    const retarget = (x, apply) => {
+      const old = targetPath(x);
+      const tap = x.tap_action;
+      const follows = tap?.action === "navigate"
+        && ((old && tap.navigation_path === old) || (this._tapFollows && !tap.navigation_path));
+      apply();
+      if (follows) {
+        const path = targetPath(x);
+        x.tap_action = { action: "navigate", navigation_path: path };
+        this._tapFollows = !path;
+      }
+    };
+    let sel;
+    if (kind === "floor") {
+      const list = Object.values(floors).sort((a, b) => (a.level ?? 0) - (b.level ?? 0) || a.name.localeCompare(b.name));
+      sel = el("select", {
+        attrs: { "data-focus": "floor" },
+        on: { change: (e) => this._update((x) => retarget(x, () => { x.floor = e.target.value; delete x.area; })) },
+      }, [el("option", { text: t.chooseFloor, props: { value: "" } }), ...list.map((f) => el("option", { text: f.name, props: { value: f.floor_id } }))]);
+      if (c.floor && !floors[c.floor]) sel.append(el("option", { text: c.floor, props: { value: c.floor } }));
+      sel.value = c.floor || "";
+    } else {
+      const areas = Object.values(this._hass.areas || {}).sort((a, b) => a.name.localeCompare(b.name));
+      sel = el("select", {
+        attrs: { "data-focus": "area" },
+        on: { change: (e) => this._update((x) => retarget(x, () => { x.area = e.target.value; delete x.floor; })) },
+      }, [
+        el("option", { text: t.chooseArea, props: { value: "" } }),
+        ...areas.map((a) => el("option", { text: a.floor_id && floors[a.floor_id] ? `${a.name} · ${floors[a.floor_id].name}` : a.name, props: { value: a.area_id } })),
+      ]);
+      if (c.area && !this._hass.areas?.[c.area]) sel.append(el("option", { text: c.area, props: { value: c.area } }));
+      sel.value = c.area || "";
+    }
+    const target = resolveTarget(this._hass, c);
+    const seg = el("div", { cls: "seg", attrs: { role: "radiogroup", "aria-label": t.shows } }, [["area", t.area], ["floor", t.floor]].map(([k, label]) => el("button", {
+      text: label, attrs: { type: "button", role: "radio", "aria-checked": String(kind === k), "data-focus": `kind-${k}` },
+      on: { click: () => {
+        if (kind === k) return;
+        this._kind = k;
+        if (c.area || c.floor) this._update((x) => retarget(x, () => { delete x.area; delete x.floor; }));
+        else this._render();
+      } },
+    })));
     const layout = (value, label, sub, ic) => el("button", {
       cls: "opt", attrs: { type: "button", role: "radio", "aria-checked": String(c.layout === value), "data-focus": `layout-${value}` },
       on: { click: () => { if (c.layout !== value) this._update((x) => { x.layout = value; }); } },
     }, [icon(ic), el("span", {}, [el("b", { text: label }), el("small", { text: sub })])]);
     return el("section", { cls: "sec" }, [
       el("h3", { text: t.room }),
-      el("label", { cls: "field" }, [el("span", { text: t.area }), sel]),
+      el("div", { cls: "field" }, [el("span", { text: t.shows }), seg]),
+      el("label", { cls: "field" }, [el("span", { text: kind === "floor" ? t.floor : t.area }), sel]),
       el("label", { cls: "field" }, [el("span", { text: t.name }), el("input", {
-        attrs: { type: "text", placeholder: area?.name || "", "data-focus": "name" }, props: { value: c.name || "" },
+        attrs: { type: "text", placeholder: target?.name || "", "data-focus": "name" }, props: { value: c.name || "" },
         on: { input: (e) => this._update((x) => { x.name = e.target.value; }, false) },
       })]),
-      el("div", { cls: "field" }, [el("span", { text: t.layout }), el("div", { cls: "opts", attrs: { role: "radiogroup", "aria-label": t.layout } }, [
+      el("div", { cls: "field" }, [el("span", { text: t.layout }), el("div", { cls: "opts three", attrs: { role: "radiogroup", "aria-label": t.layout } }, [
         layout("large", t.large, t.largeSub, "mdi:card-outline"),
         layout("compact", t.compact, t.compactSub, "mdi:minus-box-outline"),
+        layout("button", t.button, t.buttonSub, "mdi:square-rounded-outline"),
       ])]),
     ]);
   }
-
   _iconSection(t) {
     const c = this._config;
-    const area = this._hass.areas?.[c.area];
+    const target = resolveTarget(this._hass, c);
     const override = !!c.icon || this._overrideOpen;
-    const shown = c.icon || area?.icon || "mdi:home-outline";
+    const shown = c.icon || target?.icon || "mdi:home-outline";
     const kids = [
       el("h3", { text: t.icon }),
       el("div", { cls: "iconrow" }, [
         el("span", { cls: "tile" }, [icon(shown)]),
         el("span", { cls: "grow" }, [
-          el("b", { text: override ? t.ownIcon : t.fromArea(area?.name || "–") }),
-          el("small", { text: override ? t.ownIconSub : t.fromAreaSub }),
+          el("b", { text: override ? t.ownIcon : target?.kind === "floor" ? t.fromFloor(target?.name || "–") : t.fromArea(target?.name || "–") }),
+          el("small", { text: override ? t.ownIconSub : target?.kind === "floor" ? t.fromFloorSub : t.fromAreaSub }),
         ]),
         el("span", { cls: "lbl", text: t.override }),
         el("input", {
@@ -479,11 +572,11 @@ class RoomGlanceCardEditor extends HTMLElement {
     if (override) {
       kids.push(customElements.get("ha-icon-picker")
         ? el("ha-icon-picker", {
-          props: { hass: this._hass, value: c.icon || "", label: t.icon, placeholder: area?.icon || "mdi:home-outline" },
+          props: { hass: this._hass, value: c.icon || "", label: t.icon, placeholder: target?.icon || "mdi:home-outline" },
           on: { "value-changed": (e) => this._update((x) => { x.icon = e.detail.value || undefined; }) },
         })
         : el("label", { cls: "field" }, [el("span", { text: t.icon }), el("input", {
-          attrs: { type: "text", placeholder: area?.icon || "mdi:home-outline", "data-focus": "icon" }, props: { value: c.icon || "" },
+          attrs: { type: "text", placeholder: target?.icon || "mdi:home-outline", "data-focus": "icon" }, props: { value: c.icon || "" },
           on: { change: (e) => this._update((x) => { x.icon = e.target.value.trim() || undefined; }) },
         })]));
     }
@@ -492,8 +585,9 @@ class RoomGlanceCardEditor extends HTMLElement {
 
   _factsSection(t) {
     const c = this._config;
-    if (!c.area || !this._hass.areas?.[c.area]) return el("section", { cls: "sec" }, [el("h3", { text: t.fetched }), el("p", { cls: "muted", text: t.noArea })]);
-    const r = roomState(this._hass, c.area);
+    const target = resolveTarget(this._hass, c);
+    if (!target || target.missing) return el("section", { cls: "sec" }, [el("h3", { text: t.fetched }), el("p", { cls: "muted", text: (target?.kind || this._kind) === "floor" ? t.noFloor : t.noArea })]);
+    const r = roomState(this._hass, target.areaIds);
     const nm = (s) => s.attributes?.friendly_name || s.entity_id;
     const list = r.temps.map((s) => `${nm(s)} ${fmtTemp(this._hass, Number(s.state))}`).join(" · ");
     const fact = (ic, title, text, val) => el("div", { cls: "fact" }, [
@@ -518,14 +612,14 @@ class RoomGlanceCardEditor extends HTMLElement {
   _actionSection(t) {
     const c = this._config;
     const tap = c.tap_action || { action: "none" };
-    const areaPath = c.area ? `/config/areas/area/${c.area}` : "";
+    const areaPath = targetPath(c);
     const kind = tap.action === "toggle-lights" ? "lights"
       : tap.action === "navigate" && tap.navigation_path && tap.navigation_path === areaPath ? "area"
       : tap.action === "navigate" ? "nav"
       : tap.action === "none" ? "none" : "other";
     const set = (k) => this._update((x) => {
       if (k === "nav") x.tap_action = { action: "navigate", navigation_path: kind === "nav" ? tap.navigation_path : "" };
-      else if (k === "area") x.tap_action = { action: "navigate", navigation_path: `/config/areas/area/${x.area || ""}` };
+      else if (k === "area") x.tap_action = { action: "navigate", navigation_path: targetPath(x) };
       else if (k === "lights") x.tap_action = { action: "toggle-lights" };
       else x.tap_action = { action: "none" };
     });
@@ -537,7 +631,7 @@ class RoomGlanceCardEditor extends HTMLElement {
       el("h3", { text: t.tapTitle }),
       el("div", { cls: "opts", attrs: { role: "radiogroup", "aria-label": t.tapTitle } }, [
         opt("nav", "mdi:arrow-right", t.actNav, t.actNavSub),
-        opt("area", "mdi:information-outline", t.actArea, t.actAreaSub),
+        c.floor ? opt("area", "mdi:information-outline", t.actFloor, t.actFloorSub) : opt("area", "mdi:information-outline", t.actArea, t.actAreaSub),
         opt("lights", "mdi:lightbulb-group-outline", t.actLights, t.actLightsSub),
         opt("none", "mdi:cancel", t.actNone, t.actNoneSub),
       ]),

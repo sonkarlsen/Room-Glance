@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.0
+
+- Choose a floor instead of an area: the card then covers every area on that floor. The older nordic-room-card's `scope: floor` is read too.
+- New layout `button`: narrow (3 columns) and two rows tall, with the icon on top.
+- "Show the area" follows the card when you change area or floor, and opens the areas and floors page for a floor.
+
 ## 1.0.0
 
 - First version: one room from a Home Assistant area, in a large (1.5 rows) or compact (one row) layout.
